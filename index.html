@@ -191,7 +191,9 @@
   // 로그인한 사람을 먼저, 그다음 다른 한 사람
   function membersMeFirst() {
     const meId = S.me && S.me.user_id;
-    return [...S.members].sort((a, b) => (a.user_id === meId ? -1 : 0) - (b.user_id === meId ? -1 : 0));
+    // 나 → 다른 가입자 → 로그인 없이 관리하는 사람 순
+    const rank = m => m.user_id === meId ? 0 : (m.managed_by ? 2 : 1);
+    return [...S.members].sort((a, b) => rank(a) - rank(b));
   }
   // 공금 물건은 누구 당근 계정에 올라가 있는지 함께 (예: 공금 · 길동 당근)
   function ownerLabel(it) {
@@ -244,7 +246,7 @@
     t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
-  const APP_VERSION = '11.25-9';
+  const APP_VERSION = '12.07-1';
   function errMsg(e) {
     const m = (e && (e.message || e.error_description || e.error)) || String(e);
     if (/Invalid login credentials/i.test(m)) return '이메일이나 비밀번호가 맞지 않아요';
@@ -603,8 +605,8 @@
   // 화면: 당근 연결
   // ------------------------------------------------------------------
   function viewConnect() {
-    const cards = S.members.map(m => `<div class="card">
-        <div class="row"><b class="grow">${esc(m.display_name)}님 프로필</b>
+    const cards = membersMeFirst().map(m => `<div class="card">
+        <div class="row"><b class="grow">${esc(m.display_name)}님 프로필${m.managed_by ? ` <span class="muted" style="font-weight:400; font-size:13px;">· ${esc(ownerName(m.managed_by))}님이 관리</span>` : ''}</b>
           ${m.daangn_profile_url ? (m.last_sync_ok === false ? '<span class="badge b-orange">확인 필요</span>' : '<span class="badge b-blue">연결됨</span>') : '<span class="badge b-gray">연결 전</span>'}</div>
         <label class="field">당근 프로필 링크
           <input class="input" id="link-${m.user_id}" placeholder="https://www.daangn.com/u/..." value="${esc(m.daangn_profile_url || '')}"></label>
@@ -623,8 +625,15 @@
     return `<div class="page">
       <div class="top"><h1>당근 연결</h1></div>
       <p class="muted" style="margin:0; line-height:1.6;">당근 앱 › 나의 당근 › 내 프로필 › 공유 › 링크 복사 후 붙여넣고 "가져오기"를 누르세요.</p>
-      ${S.members.length < 2 ? '<div class="card"><span class="muted">아직 한 분만 가입했어요. 다른 한 분도 가입하면 여기에 함께 보여요.</span></div>' : ''}
+      ${S.members.filter(m => !m.managed_by).length < 2 ? '<div class="card"><span class="muted">아직 한 분만 가입했어요. 다른 한 분도 가입하면 여기에 함께 보여요.</span></div>' : ''}
       ${cards}
+      ${S.members.some(m => m.managed_by) || !S.me || S.me.managed_by ? '' : `<div class="card" style="gap:8px;">
+        <b>한 명 더 등록</b>
+        <p class="muted" style="margin:0; line-height:1.5;">로그인하지 않고 ${esc(S.me.display_name)}님이 대신 관리할 사람이에요. 등록하면 재고 탭과 보관 위치가 따로 생기고, 당근 프로필 링크를 넣어 가져올 수 있어요.</p>
+        <label class="field">이름
+          <input class="input" id="managed-name" placeholder="예: 이영희 (앱에는 성 빼고 두 글자로 보여요)"></label>
+        <button class="btn sm" onclick="App.addManaged()" ${S.busy ? 'disabled' : ''}>등록</button>
+      </div>`}
       <div class="card" style="gap:0;"><b style="padding-bottom:8px;">최근 동기화 기록</b>
         ${S.runs.length ? S.runs.map(runRow).join('') : '<div class="muted" style="padding-top:8px; border-top:1px solid var(--line);">아직 기록이 없어요</div>'}
       </div>
@@ -897,12 +906,12 @@
       afterNav(prev.view);
     },
     open(id) { navTo('detail', id); },
-    // 홈 새로고침: 위에서 고른 사람의 당근만 동기화 (공금·전체를 고르면 두 사람 모두)
+    // 홈 새로고침: 위에서 고른 사람의 당근만 동기화 (공금·전체를 고르면 모두)
     async refresh() {
       if (S.busy) return;
       const who = S.members.find(m => m.user_id === S.filter.owner);
       const body = who ? { member_id: who.user_id } : {};
-      toast(who ? `${who.display_name} 당근에서 가져오는 중이에요…` : '두 사람 당근에서 가져오는 중이에요…');
+      toast(who ? `${who.display_name} 당근에서 가져오는 중이에요…` : '모두의 당근에서 가져오는 중이에요…');
       await withBusy(async () => {
         const { data, error } = await sb.functions.invoke('daangn-sync', { body });
         if (error) {
@@ -919,7 +928,7 @@
         const noLink = rs.filter(r => /링크가 아직/.test(r.message || ''));
         if (failed.length) toast(`${failed.map(r => r.member).join(', ')}님 가져오기에 문제가 있어요. 당근 연결에서 기록을 확인해 주세요`);
         else if (noLink.length === rs.length) toast(who ? `${who.display_name}님 당근 프로필 링크를 먼저 넣어 주세요` : '당근 연결에서 프로필 링크를 먼저 넣어 주세요');
-        else toast(who ? `${who.display_name} 당근 정보를 가져왔어요` : '두 사람 당근 정보를 가져왔어요');
+        else toast(who ? `${who.display_name} 당근 정보를 가져왔어요` : '모두의 당근 정보를 가져왔어요');
       });
     },
     search(v) { S.filter.q = v; document.getElementById('list').innerHTML = listBody(); },
@@ -1043,6 +1052,17 @@
       });
     },
 
+    addManaged() {
+      const input = document.getElementById('managed-name');
+      const name = input ? input.value.trim() : '';
+      if (!name) { toast('이름을 입력해 주세요'); return; }
+      withBusy(async () => {
+        const { data, error } = await sb.rpc('inv_add_managed', { p_full_name: name });
+        if (error) throw error;
+        await loadMembers();
+        toast(`${data.display_name}님을 등록했어요. 당근 프로필 링크를 넣고 가져오기를 눌러 주세요`);
+      });
+    },
     sync(memberId) {
       // 화면을 다시 그리기 전에 입력칸 값을 먼저 읽어 둠
       const body = { member_id: memberId };
