@@ -246,7 +246,7 @@
     t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
-  const APP_VERSION = '12.07-1';
+  const APP_VERSION = '12.09-1';
   function errMsg(e) {
     const m = (e && (e.message || e.error_description || e.error)) || String(e);
     if (/Invalid login credentials/i.test(m)) return '이메일이나 비밀번호가 맞지 않아요';
@@ -362,7 +362,53 @@
     S.filter.owner = data.user_id; // 홈은 내 물건부터
     try { await loadAll(); } catch (e) { toast(errMsg(e)); }
     render();
+    autoSync();
   }
+
+  // 앱에 들어올 때마다(처음 열 때 + 다른 앱 갔다가 돌아올 때) 모두의 당근을 뒤에서 동기화
+  //   방금(3분 안) 동기화했으면 건너뜀 — 앱을 껐다 켰다 할 때 같은 작업이 겹치지 않게
+  const AUTO_SYNC_GAP = 3 * 60 * 1000;
+  async function autoSync() {
+    if (!S.me || S.autoSyncing || S.busy) return;
+    if (S.lastAutoSync && Date.now() - S.lastAutoSync < AUTO_SYNC_GAP) return;
+    const linked = S.members.filter(m => m.daangn_profile_url);
+    if (!linked.length) return;
+    const oldest = Math.min(...linked.map(m => m.last_synced_at ? new Date(m.last_synced_at).getTime() : 0));
+    if (Date.now() - oldest < AUTO_SYNC_GAP) return;
+    S.lastAutoSync = Date.now();
+    S.autoSyncing = true;
+    softRender();
+    let failed = [];
+    try {
+      const { data, error } = await sb.functions.invoke('daangn-sync', { body: {} });
+      if (!error) failed = ((data && data.results) || []).filter(r => r.ok === false && !/링크가 아직/.test(r.message || ''));
+      await loadAll();
+      loadRuns();
+    } catch (_) { /* 자동 동기화 실패는 조용히 넘어감 (새로고침 버튼으로 다시 할 수 있음) */ }
+    S.autoSyncing = false;
+    softRender();
+    if (failed.length) toast(`${failed.map(r => r.member).join(', ')}님 당근 가져오기에 문제가 있어요. 당근 연결에서 기록을 확인해 주세요`);
+  }
+  // 글자를 입력하는 중이면 화면 전체를 다시 그리지 않고 목록·위쪽 숫자만 바꿈 (입력이 끊기지 않게)
+  function softRender() {
+    if (S.busy) return;
+    const a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) {
+      if (S.view === 'list') {
+        const list = document.getElementById('list');
+        if (list) list.innerHTML = listBody();
+        const sub = document.getElementById('home-sub');
+        if (sub) sub.innerHTML = homeSub();
+        const btn = document.querySelector('.icon-btn[aria-label="당근 정보 새로 가져오기"]');
+        if (btn) { btn.disabled = !!S.autoSyncing; btn.classList.toggle('spin', !!S.autoSyncing); }
+      }
+      return;
+    }
+    render();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') autoSync();
+  });
 
   // ------------------------------------------------------------------
   // 화면: 로그인 · 가입
@@ -488,20 +534,26 @@
         </div>
       </button>`).join('');
   }
-  function viewList() {
-    // 위쪽 숫자는 고른 사람(또는 공금) 물건만 셈. 전체를 고르면 모두
-    const f0 = S.filter;
-    const mine = it => inOwnerTab(it, f0.owner);
-    const active = S.items.filter(it => mine(it) && (it.status === '판매중' || it.status === '예약중')).length;
+  // 위쪽 숫자는 고른 사람(또는 공금) 물건만 셈. 전체를 고르면 모두
+  function homeCounts() {
+    const mine = it => inOwnerTab(it, S.filter.owner);
+    const live = it => mine(it) && (it.status === '판매중' || it.status === '예약중');
+    return { active: S.items.filter(live).length, soonCount: S.items.filter(it => live(it) && isSoon(it)).length };
+  }
+  function homeSub() {
+    const { active, soonCount } = homeCounts();
     const last = S.members.map(m => m.last_synced_at).filter(Boolean).sort().pop();
+    return `판매 중 ${active}개${soonCount ? ` · 기한 임박 ${soonCount}개` : ''} · ${S.autoSyncing ? '당근 동기화 중…' : (last ? ago(last) + ' 동기화' : '당근 연결 전')}`;
+  }
+  function viewList() {
     const f = S.filter;
     const owners = [...membersMeFirst().map(m => [m.user_id, m.display_name]), ['shared', '공금'], ['all', '전체']];
-    const soonCount = S.items.filter(it => mine(it) && (it.status === '판매중' || it.status === '예약중') && isSoon(it)).length;
+    const { soonCount } = homeCounts();
     const statuses = [['active', '전체'], ['예약중', '예약중'], ['soon', `기한 임박 ${soonCount}`]];
     return `<div class="page">
       <div class="top big"><div class="grow"><h1>재고</h1>
-        <p class="sub">판매 중 ${active}개${soonCount ? ` · 기한 임박 ${soonCount}개` : ''} · ${last ? ago(last) + ' 동기화' : '당근 연결 전'}</p></div>
-        <button class="icon-btn ${S.busy ? 'spin' : ''}" aria-label="당근 정보 새로 가져오기" onclick="App.refresh()" ${S.busy ? 'disabled' : ''}>${ICON.sync}</button>
+        <p class="sub" id="home-sub">${homeSub()}</p></div>
+        <button class="icon-btn ${S.busy || S.autoSyncing ? 'spin' : ''}" aria-label="당근 정보 새로 가져오기" onclick="App.refresh()" ${S.busy || S.autoSyncing ? 'disabled' : ''}>${ICON.sync}</button>
       </div>
       <div class="seg" role="group" aria-label="소유자별 보기">
         ${owners.map(([v, n]) => `<button class="${f.owner === v ? 'on' : ''}" onclick="App.ownerFilter('${v}')">${esc(n)}</button>`).join('')}
@@ -908,7 +960,7 @@
     open(id) { navTo('detail', id); },
     // 홈 새로고침: 위에서 고른 사람의 당근만 동기화 (공금·전체를 고르면 모두)
     async refresh() {
-      if (S.busy) return;
+      if (S.busy || S.autoSyncing) return;
       const who = S.members.find(m => m.user_id === S.filter.owner);
       const body = who ? { member_id: who.user_id } : {};
       toast(who ? `${who.display_name} 당근에서 가져오는 중이에요…` : '모두의 당근에서 가져오는 중이에요…');
