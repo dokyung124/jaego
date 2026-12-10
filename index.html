@@ -66,6 +66,13 @@
   .loc-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--mute); }
   .chip { height: 40px; padding: 0 4px; border: 1px solid var(--line2); border-radius: 20px; background: #fff; font-size: 14px; white-space: nowrap; cursor: pointer; }
   .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 500; }
+  /* 홈 상태 버튼: 전체 = 파스텔 파랑, 예약중 = 주황, 기한 임박 = 빨강 (고른 버튼은 진하게) */
+  .chip.st-all  { background: #F2F6FF; border-color: #D9E4FB; color: #3A62C4; }
+  .chip.st-res  { background: #FFF6EC; border-color: #F9DFC2; color: #B5600F; }
+  .chip.st-soon { background: #FFF1F1; border-color: #F6D3D3; color: #C23B3B; }
+  .chip.st-all.on  { background: #DCE7FF; border: 2px solid #8EAEF0; color: #1F4AB0; font-weight: 700; }
+  .chip.st-res.on  { background: #FFE6CC; border: 2px solid #F1AD68; color: #964A06; font-weight: 700; }
+  .chip.st-soon.on { background: #FFDEDE; border: 2px solid #EC9191; color: #A62626; font-weight: 700; }
   .btn { height: 52px; border: 0; border-radius: 14px; background: var(--blue); color: #fff; font-size: 16px; font-weight: 700; cursor: pointer; width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; }
   .btn.sm { height: 44px; font-size: 14px; border-radius: 10px; }
   .btn.line { background: #fff; color: var(--ink); border: 1px solid var(--line2); font-weight: 500; }
@@ -252,7 +259,7 @@
     t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
-  const APP_VERSION = '12.09-2';
+  const APP_VERSION = '12.10-2';
   function errMsg(e) {
     const m = (e && (e.message || e.error_description || e.error)) || String(e);
     if (/Invalid login credentials/i.test(m)) return '이메일이나 비밀번호가 맞지 않아요';
@@ -544,7 +551,11 @@
   function homeCounts() {
     const mine = it => inOwnerTab(it, S.filter.owner);
     const live = it => mine(it) && (it.status === '판매중' || it.status === '예약중');
-    return { active: S.items.filter(live).length, soonCount: S.items.filter(it => live(it) && isSoon(it)).length };
+    return {
+      active: S.items.filter(live).length,
+      soonCount: S.items.filter(it => live(it) && isSoon(it)).length,
+      resCount: S.items.filter(it => live(it) && it.status === '예약중').length,
+    };
   }
   function homeSub() {
     const { active, soonCount } = homeCounts();
@@ -595,8 +606,8 @@
   function viewList() {
     const f = S.filter;
     const owners = [...membersMeFirst().map(m => [m.user_id, m.display_name]), ['shared', '공금'], ['all', '전체']];
-    const { soonCount } = homeCounts();
-    const statuses = [['active', '전체'], ['예약중', '예약중'], ['soon', `기한 임박 ${soonCount}`]];
+    const { soonCount, resCount } = homeCounts();
+    const statuses = [['active', '전체', 'st-all'], ['예약중', `예약중 ${resCount}`, 'st-res'], ['soon', `기한 임박 ${soonCount}`, 'st-soon']];
     return `<div class="page">
       <div class="top big"><div class="grow"><h1>재고</h1>
         <p class="sub" id="home-sub">${homeSub()}</p></div>
@@ -606,7 +617,7 @@
         ${owners.map(([v, n]) => `<button class="${f.owner === v ? 'on' : ''}" onclick="App.ownerFilter('${v}')">${esc(n)}</button>`).join('')}
       </div>
       <div class="chips">
-        ${statuses.map(([v, n]) => `<button class="chip ${f.status === v ? 'on' : ''}" onclick="App.statusFilter('${v}')">${n}</button>`).join('')}
+        ${statuses.map(([v, n, c]) => `<button class="chip ${c} ${f.status === v ? 'on' : ''}" onclick="App.statusFilter('${v}')">${n}</button>`).join('')}
       </div>
       <label class="search">${ICON.search}
         <input type="search" aria-label="물건 이름 검색" placeholder="물건 이름 검색" value="${esc(f.q)}" oninput="App.search(this.value)">
@@ -706,7 +717,7 @@
   // ------------------------------------------------------------------
   function viewConnect() {
     const cards = membersMeFirst().map(m => `<div class="card">
-        <div class="row"><b class="grow">${esc(m.display_name)}님 프로필${m.managed_by ? ` <span class="muted" style="font-weight:400; font-size:13px;">· ${esc(ownerName(m.managed_by))}님이 관리</span>` : ''}</b>
+        <div class="row"><b class="grow">${esc(m.display_name)}님 프로필</b>
           ${m.daangn_profile_url ? (m.last_sync_ok === false ? '<span class="badge b-orange">확인 필요</span>' : '<span class="badge b-blue">연결됨</span>') : '<span class="badge b-gray">연결 전</span>'}</div>
         <label class="field">당근 프로필 링크
           <input class="input" id="link-${m.user_id}" placeholder="https://www.daangn.com/u/..." value="${esc(m.daangn_profile_url || '')}"></label>
