@@ -259,7 +259,7 @@
     t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
-  const APP_VERSION = '12.10-2';
+  const APP_VERSION = '12.10-3';
   function errMsg(e) {
     const m = (e && (e.message || e.error_description || e.error)) || String(e);
     if (/Invalid login credentials/i.test(m)) return '이메일이나 비밀번호가 맞지 않아요';
@@ -648,15 +648,18 @@
     const head = it.expiry_date
       ? `<div class="row"><div class="grow"><div class="muted">소비기한</div><div style="font-size:22px; font-weight:700;">${fmtYMD(it.expiry_date)}</div></div>
            ${e.expired ? '<span class="badge b-red">기한 지남</span>' : `<span class="badge ${e.soon ? 'b-orange' : 'b-gray'}">D-${e.days}</span>`}</div>`
-      : `<div><div class="muted">소비기한</div><div style="font-size:15px; margin-top:4px;">${it.details_fetched_at ? '판매글에서 찾지 못했어요' : '아직 불러오기 전이에요'}</div></div>`;
+      : `<div><div class="muted">소비기한</div><div style="font-size:15px; margin-top:4px;">${it.expiry_manual ? '기한 없는 물건이에요' : (it.details_fetched_at ? '판매글에서 찾지 못했어요' : '아직 불러오기 전이에요')}</div></div>`;
     return `<form class="card" onsubmit="event.preventDefault(); App.saveExpiry(${it.id}, this)">
       ${head}
-      <div class="muted">직접 고치기${it.expiry_manual ? ' · 직접 입력한 기한이에요' : ''}</div>
+      <div class="muted">직접 고치기${it.expiry_manual && it.expiry_date ? ' · 직접 입력한 기한이에요' : ''}</div>
       <div class="row">
         <input class="input grow" type="date" name="expiry" aria-label="소비기한 날짜" value="${esc(it.expiry_date || '')}">
         <button class="pill blue" type="submit">기한 저장</button>
       </div>
-      ${it.expiry_manual ? `<div><button class="pill text" type="button" onclick="App.resetExpiry(${it.id})">판매글 기준으로 되돌리기</button></div>` : ''}
+      <div class="row" style="gap:6px; flex-wrap:wrap;">
+        ${it.expiry_date || !it.expiry_manual ? `<button class="pill text" type="button" onclick="App.noExpiry(${it.id})">기한 없는 물건</button>` : ''}
+        ${it.expiry_manual ? `<button class="pill text" type="button" onclick="App.resetExpiry(${it.id})">판매글 기준으로 되돌리기</button>` : ''}
+      </div>
     </form>`;
   }
   function viewDetail() {
@@ -1109,6 +1112,13 @@
       withBusy(async () => {
         await patchItem(id, { expiry_date: v, expiry_manual: true });
         toast(v ? '소비기한을 저장했어요' : '소비기한을 지웠어요');
+      });
+    },
+    // 기한 없는 물건: 기한을 비우고, 동기화가 다시 채우지 않게 '직접 입력'으로 표시
+    noExpiry(id) {
+      withBusy(async () => {
+        await patchItem(id, { expiry_date: null, expiry_text: null, expiry_manual: true });
+        toast('기한 없는 물건으로 저장했어요');
       });
     },
     resetExpiry(id) {
