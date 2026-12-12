@@ -90,6 +90,8 @@
   .warn-row .ph { background: var(--gray-bg); color: var(--ink3, #8a8f98); font-size: 11px; display: flex; align-items: center; justify-content: center; }
   .warn-row .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .b-dark { background: var(--ink); color: #fff; }
+  .warn-card.camp { background: #FFF1F1; border-color: #F1B9B9; }
+  .warn-card.camp .warn-head { color: var(--red); }
   .b-red { background: #FDECEA; color: var(--red); }
   .photos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .photos button { padding: 0; border: 2px solid transparent; border-radius: 10px; background: var(--line); aspect-ratio: 1; overflow: hidden; cursor: pointer; position: relative; }
@@ -187,7 +189,7 @@
     view: 'list', itemId: null, hist: [], viewer: null,
     filter: { owner: 'all', status: 'active', q: '', loc: '', locOwner: '' },
     authTab: 'login', authMsg: '', authErr: '',
-    runs: [],
+    runs: [], hits: [], campCount: {}, campPaste: '', push: { supported: false, permission: 'default', on: false },
 
     locate: { owner: '', renaming: '', place: '', adding: false, mode: '', photo: '', list: [], sel: [], qty: {}, unknown: [], matched: false, error: '', q: '' },
     busy: false,
@@ -259,7 +261,7 @@
     t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
-  const APP_VERSION = '12.10-3';
+  const APP_VERSION = '12.12-2';
   function errMsg(e) {
     const m = (e && (e.message || e.error_description || e.error)) || String(e);
     if (/Invalid login credentials/i.test(m)) return '이메일이나 비밀번호가 맞지 않아요';
@@ -360,7 +362,23 @@
     S.items = all;
   }
   async function loadAll() {
-    await Promise.all([loadMembers(), loadItems()]);
+    await Promise.all([loadMembers(), loadItems(), loadHits()]);
+  }
+  // 체험단 제품과 같거나 비슷한 당근 판매글 ('다른 제품이에요'를 누른 건 빼고)
+  async function loadHits() {
+    const { data, error } = await sb.from('inv_campaign_hits')
+      .select('member, article_id, item_id, kind, words, title, found_at, inv_campaigns(member, brand, name, applied)')
+      .is('dismissed_at', null).order('found_at', { ascending: false });
+    S.hits = error ? [] : (data || []);   // 표가 아직 없으면(SQL 실행 전) 조용히 비워 둠
+  }
+  async function loadCampCounts() {
+    const out = {};
+    await Promise.all(S.members.map(async m => {
+      const { count, error } = await sb.from('inv_campaigns').select('id', { count: 'exact', head: true }).eq('member', m.user_id);
+      out[m.user_id] = error ? null : (count || 0);
+    }));
+    S.campCount = out;
+    if (S.view === 'connect') render();
   }
 
   async function afterLogin() {
@@ -373,9 +391,11 @@
     }
     S.me = data;
     S.filter.owner = data.user_id; // 홈은 내 물건부터
+    if (openedFromAlert) { S.filter.owner = 'all'; S.campOpen = true; }
     try { await loadAll(); } catch (e) { toast(errMsg(e)); }
     render();
     autoSync();
+    pushRefresh(true);
   }
 
   // 앱에 들어올 때마다(처음 열 때 + 다른 앱 갔다가 돌아올 때) 모두의 당근을 뒤에서 동기화
@@ -528,6 +548,7 @@
   }
   function listBody() {
     const list = filteredItems();
+    const hk = hitKeys();
     if (S.filter.status === 'soon') list.sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
     if (!list.length) {
       return S.items.length
@@ -543,7 +564,7 @@
           ${it.expiry_date ? `<div class="muted">기한 ${fmtYMD(it.expiry_date)}</div>` : ''}
         </div>
         <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0;">
-          <div class="qty">${it.quantity}개</div>${!it.owner_user && S.filter.owner !== 'shared' ? '<span class="badge b-shared">공금</span>' : ''}${statusBadge(it)}${expiryBadge(it)}
+          <div class="qty">${it.quantity}개</div>${hk.has(it.posted_by + '|' + it.daangn_article_id) ? '<span class="badge b-red">체험단</span>' : ''}${!it.owner_user && S.filter.owner !== 'shared' ? '<span class="badge b-shared">공금</span>' : ''}${statusBadge(it)}${expiryBadge(it)}
         </div>
       </button>`).join('');
   }
@@ -584,6 +605,40 @@
     }
     return [...seen.values()];
   }
+  // 체험단 경고: 고른 탭에 보이는 판매글만 (전체면 모두)
+  function hitList() {
+    const o = S.filter.owner;
+    return (S.hits || []).filter(h => {
+      if (o === 'all') return true;
+      const it = S.items.find(x => x.id === h.item_id);
+      return h.member === o || !!(it && inOwnerTab(it, o));
+    });
+  }
+  function hitKeys() { return new Set((S.hits || []).map(h => h.member + '|' + h.article_id)); }
+  function campWarnHtml() {
+    const list = hitList();
+    if (!list.length) return '';
+    const open = S.campOpen !== false;
+    return `<div class="warn-card camp">
+      <button class="warn-head" onclick="App.campToggle()" aria-expanded="${open}">
+        <span>🚨 삭제해야 할 제품 <b>${list.length}개</b></span><span class="grow"></span>${open ? '▴' : '▾'}</button>
+      ${open ? `<p class="muted" style="margin:0; font-size:13px; line-height:1.5;">체험단으로 받은 제품과 같거나 비슷한 판매글이에요. 당근에서 지우면 다음 동기화 때 여기서 사라져요. 다른 제품이면 '다른 제품이에요'를 눌러 주세요.</p>
+      ${list.map(h => {
+        const it = S.items.find(x => x.id === h.item_id);
+        const c = h.inv_campaigns || {};
+        return `<div class="warn-row">
+          ${it && it.image_url ? `<img src="${esc(it.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="ph">사진 없음</div>'}
+          <div class="grow" style="min-width:0;"><div class="title">${esc(h.title)}</div>
+            <div class="muted" style="font-size:12px; margin-top:2px;"><span class="badge b-red" style="padding:1px 6px;">${esc(h.kind)}</span> ${esc(ownerName(h.member))} 당근</div>
+            <div class="muted" style="font-size:12px; margin-top:2px; line-height:1.4;">체험단: ${c.brand ? esc(c.brand) + ' · ' : ''}${esc((c.name || '').split(' / ')[0])}${c.applied ? ' (' + esc(c.applied) + ' 신청)' : ''}${c.member ? ' · ' + esc(ownerName(c.member)) + ' 목록' : ''}</div>
+            <div class="row" style="gap:6px; margin-top:6px;">
+              ${it && it.daangn_url ? `<a class="btn sm" href="${esc(it.daangn_url)}" target="_blank" rel="noopener">당근에서 보기</a>` : ''}
+              <button class="btn sm line" data-m="${esc(h.member)}" data-a="${esc(h.article_id)}" onclick="App.campDismiss(this.dataset.m, this.dataset.a)" ${S.busy ? 'disabled' : ''}>다른 제품이에요</button>
+            </div></div>
+        </div>`;
+      }).join('')}` : ''}
+    </div>`;
+  }
   function soldWarnHtml() {
     const list = soldButListed();
     if (!list.length) return '';
@@ -622,6 +677,7 @@
       <label class="search">${ICON.search}
         <input type="search" aria-label="물건 이름 검색" placeholder="물건 이름 검색" value="${esc(f.q)}" oninput="App.search(this.value)">
       </label>
+      ${campWarnHtml()}
       ${soldWarnHtml()}
       ${locFilterHtml()}
       <div class="list" id="list">${listBody()}</div>
@@ -662,6 +718,16 @@
       </div>
     </form>`;
   }
+  function detailHitHtml(it) {
+    const h = (S.hits || []).find(x => x.member === it.posted_by && x.article_id === it.daangn_article_id);
+    if (!h) return '';
+    const c = h.inv_campaigns || {};
+    return `<div class="warn-card camp" style="gap:6px;">
+      <b style="color: var(--red);">🚨 체험단 제품과 ${h.kind === '일치' ? '같아 보여요' : '비슷해요'}</b>
+      <div class="muted" style="font-size:13px; line-height:1.5;">${c.brand ? esc(c.brand) + ' · ' : ''}${esc((c.name || '').split(' / ')[0])}${c.applied ? ' (' + esc(c.applied) + ' 신청)' : ''}</div>
+      <button class="btn sm line" data-m="${esc(h.member)}" data-a="${esc(h.article_id)}" onclick="App.campDismiss(this.dataset.m, this.dataset.a)" ${S.busy ? 'disabled' : ''}>다른 제품이에요</button>
+    </div>`;
+  }
   function viewDetail() {
     const it = S.items.find(x => x.id === S.itemId);
     if (!it) { S.view = 'list'; return viewList(); }
@@ -676,6 +742,7 @@
         <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">${statusBadge(it)}${expiryBadge(it, true)}</div>
       </div>
 
+      ${detailHitHtml(it)}
       ${it.daangn_url ? `<a class="btn sm line" href="${esc(it.daangn_url)}" target="_blank" rel="noopener">당근에서 판매글 보기 ${ICON.out}</a>` : ''}
       ${photosCard(it)}
       ${expiryCard(it)}
@@ -718,6 +785,38 @@
   // ------------------------------------------------------------------
   // 화면: 당근 연결
   // ------------------------------------------------------------------
+  function campHtml(m) {
+    const n = (S.campCount || {})[m.user_id];
+    const open = S.campPaste === m.user_id;
+    return `<div style="border-top:1px solid var(--line); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
+      <div class="row"><span class="grow">체험단 목록 <b>${n == null ? '…' : n + '개'}</b></span>
+        <button class="btn sm line" style="width:auto; padding:0 14px;" onclick="App.campPaste('${m.user_id}')">${open ? '닫기' : '붙여넣어 추가'}</button></div>
+      ${open ? `<p class="muted" style="margin:0; font-size:13px; line-height:1.5;">체험단 사이트의 신청 내역 화면을 전체 선택해 복사한 뒤 붙여넣어 주세요. 여러 페이지면 이어서 붙여도 되고, 이미 있는 캠페인은 건너뛰어요. 누구 목록이든 세 사람 당근 판매글 모두와 비교해요.</p>
+        <textarea class="input" id="camp-text" style="height:140px;" placeholder="캠페인 번호, 브랜드, 제품 이름이 들어간 신청 내역"></textarea>
+        <button class="btn sm" onclick="App.campSave('${m.user_id}')" ${S.busy ? 'disabled' : ''}>저장하고 비교하기</button>` : ''}
+    </div>`;
+  }
+  function isIOS() { return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function isStandalone() { return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches; }
+  function pushCardHtml() {
+    const p = S.push || {};
+    let body;
+    if (!p.supported) {
+      body = `<p class="muted" style="margin:0; line-height:1.5;">${isIOS() && !isStandalone()
+        ? '아이폰은 Safari에서 공유 › 홈 화면에 추가로 설치한 재고 앱에서만 알림을 받을 수 있어요. 홈 화면의 재고 앱으로 열어 주세요.'
+        : '이 화면에서는 알림을 받을 수 없어요. (아이폰 iOS 16.4 이상, 홈 화면에 추가한 앱에서 돼요)'}</p>`;
+    } else if (p.permission === 'denied') {
+      body = '<p class="muted" style="margin:0; line-height:1.5;">알림이 막혀 있어요. 아이폰 설정 › 알림 › 재고 에서 알림 허용을 켠 뒤 다시 열어 주세요.</p>';
+    } else if (p.on) {
+      body = `<p style="margin:0;">✓ 이 폰으로 알림을 받고 있어요</p>
+        <div class="row" style="gap:6px;"><button class="btn sm line" onclick="App.pushTest()" ${S.busy ? 'disabled' : ''}>시험 알림 보내기</button>
+        <button class="btn sm line" onclick="App.pushOff()" ${S.busy ? 'disabled' : ''}>알림 끄기</button></div>`;
+    } else {
+      body = `<p class="muted" style="margin:0; line-height:1.5;">세 사람 중 누구 당근에든 체험단 제품과 같거나 비슷한 판매글이 보이면 "삭제해야 할 제품이 있습니다." 알림을 보내 드려요.</p>
+        <button class="btn sm" onclick="App.pushOn()" ${S.busy ? 'disabled' : ''}>이 폰에서 알림 받기</button>`;
+    }
+    return `<div class="card" style="gap:8px;"><b>🔔 체험단 제품 알림</b>${body}</div>`;
+  }
   function viewConnect() {
     const cards = membersMeFirst().map(m => `<div class="card">
         <div class="row"><b class="grow">${esc(m.display_name)}님 프로필</b>
@@ -726,6 +825,7 @@
           <input class="input" id="link-${m.user_id}" placeholder="https://www.daangn.com/u/..." value="${esc(m.daangn_profile_url || '')}"></label>
         <button class="btn sm" onclick="App.sync('${m.user_id}')" ${S.busy ? 'disabled' : ''}>가져오기</button>
         ${breakdownHtml(m)}
+        ${campHtml(m)}
       </div>`).join('');
 
     const runRow = r => {
@@ -738,7 +838,8 @@
 
     return `<div class="page">
       <div class="top"><h1>당근 연결</h1></div>
-      <p class="muted" style="margin:0; line-height:1.6;">당근 앱 › 나의 당근 › 내 프로필 › 공유 › 링크 복사 후 붙여넣고 "가져오기"를 누르세요.</p>
+      <p class="muted" style="margin:0; line-height:1.6;">당근 앱 › 나의 당근 › 내 프로필 › 공유 › 링크 복사 후 붙여넣고 "가져오기"를 누르세요. 1시간마다, 그리고 앱을 열 때마다 자동으로 가져와요.</p>
+      ${pushCardHtml()}
       ${S.members.filter(m => !m.managed_by).length < 2 ? '<div class="card"><span class="muted">아직 한 분만 가입했어요. 다른 한 분도 가입하면 여기에 함께 보여요.</span></div>' : ''}
       ${cards}
       ${S.members.some(m => m.managed_by) || !S.me || S.me.managed_by ? '' : `<div class="card" style="gap:8px;">
@@ -936,7 +1037,7 @@
   // 화면 이동 기록 (뒤로 가기용)
   // ------------------------------------------------------------------
   function afterNav(view) {
-    if (view === 'connect') loadRuns();
+    if (view === 'connect') { loadRuns(); loadCampCounts(); pushRefresh(); }
   }
   function navTo(view, itemId = null) {
     if (view === S.view && itemId === S.itemId) return;
@@ -1049,6 +1150,78 @@
     ownerFilter(v) { S.filter.owner = v; S.filter.loc = ''; S.filter.locOwner = ''; render(); },
     locToggleOpen() { S.locOpen = !S.locOpen; render(); },
     warnToggle() { S.warnOpen = S.warnOpen === false; render(); },
+    campToggle() { S.campOpen = S.campOpen === false; render(); },
+    async campDismiss(member, article) {
+      const at = new Date().toISOString();
+      const { error } = await sb.from('inv_campaign_hits').update({ dismissed_at: at }).eq('member', member).eq('article_id', article);
+      if (error) { toast(errMsg(error)); return; }
+      S.hits = (S.hits || []).filter(h => !(h.member === member && h.article_id === article));
+      render();
+      showUndo('다른 제품으로 표시했어요. 다시 알리지 않아요', async () => {
+        await sb.from('inv_campaign_hits').update({ dismissed_at: null }).eq('member', member).eq('article_id', article);
+        await loadHits(); render();
+      });
+    },
+    campPaste(memberId) { S.campPaste = S.campPaste === memberId ? '' : memberId; render(); },
+    campSave(memberId) {
+      const ta = document.getElementById('camp-text');
+      const rows = parseCampaignText(ta ? ta.value : '');
+      if (!rows.length) { toast('캠페인을 찾지 못했어요. 신청 내역 화면을 그대로 복사해 붙여넣어 주세요'); return; }
+      withBusy(async () => {
+        const before = (S.campCount || {})[memberId] || 0;
+        for (let i = 0; i < rows.length; i += 500) {
+          const { error } = await sb.from('inv_campaigns')
+            .upsert(rows.slice(i, i + 500).map(r => ({ ...r, member: memberId })), { onConflict: 'member,campaign_id', ignoreDuplicates: true });
+          if (error) { toast(errMsg(error)); return; }
+        }
+        let found = 0;
+        try { const d = await fnCall({ action: 'watch_check' }); found = (d.watch && d.watch.new) || 0; } catch (e) { toast(e.message); }
+        await Promise.all([loadHits(), loadCampCounts()]);
+        S.campPaste = '';
+        const added = ((S.campCount || {})[memberId] || 0) - before;
+        toast(`${rows.length}개 중 새로 ${added}개를 추가했어요${found ? ` · 비슷한 판매글 ${found}개를 찾았어요` : ''}`);
+      });
+    },
+    // 알림 켜기: 아이폰은 버튼을 누른 그 순간에 허락을 물어야 해서 맨 먼저 물어봄
+    async pushOn() {
+      if (!S.push.supported) return;
+      let perm = Notification.permission;
+      try { if (perm !== 'granted') perm = await Notification.requestPermission(); } catch (_) {}
+      if (perm !== 'granted') { await pushRefresh(); toast('알림을 허용해야 받을 수 있어요'); return; }
+      await withBusy(async () => {
+        try {
+          const reg = (await navigator.serviceWorker.getRegistration()) || await navigator.serviceWorker.register('sw.js');
+          await navigator.serviceWorker.ready;
+          const { public_key } = await fnCall({ action: 'push_key' });
+          let sub = await reg.pushManager.getSubscription();
+          if (sub) await sub.unsubscribe();   // 예전 키로 등록된 것이 있으면 새로
+          sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(public_key) });
+          await fnCall({ action: 'push_subscribe', subscription: sub.toJSON() });
+          const r = await fnCall({ action: 'push_test' });
+          toast(r && r.sent ? '알림을 켰어요. 시험 알림을 보냈어요' : '알림을 켰어요' + (r && r.errors && r.errors.length ? ` (시험 알림 실패: ${r.errors[0]})` : ''));
+        } catch (e) { toast('알림을 켜지 못했어요: ' + (e.message || e)); }
+      });
+      pushRefresh();
+    },
+    pushTest() {
+      withBusy(async () => {
+        try {
+          const r = await fnCall({ action: 'push_test' });
+          toast(r && r.sent ? '시험 알림을 보냈어요' : (r && r.errors && r.errors.length ? '보내지 못했어요: ' + r.errors[0] : '이 계정에 등록된 폰이 없어요. 알림을 다시 켜 주세요'));
+        } catch (e) { toast(e.message); }
+      });
+    },
+    pushOff() {
+      withBusy(async () => {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          const sub = reg && await reg.pushManager.getSubscription();
+          if (sub) { await fnCall({ action: 'push_unsubscribe', endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+          toast('이 폰의 알림을 껐어요');
+        } catch (e) { toast(e.message); }
+      });
+      setTimeout(pushRefresh, 300);
+    },
     statusFilter(v) { S.filter.status = v; render(); },
     locFilter(v, k) { S.filter.loc = v || ''; S.filter.locOwner = v ? (k || '') : ''; S.locOpen = false; render(); },
     setLoc(id, v) {
@@ -1402,6 +1575,76 @@
   // ------------------------------------------------------------------
   // 시작
   // ------------------------------------------------------------------
+  // 알림 상태 읽기. sync=true 면 알림이 켜진 폰의 등록 정보를 서버에 다시 알려 둠 (주소가 바뀌는 경우 대비)
+  async function pushRefresh(sync = false) {
+    const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    const p = { supported, permission: supported ? Notification.permission : 'default', on: false };
+    if (supported) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = reg && await reg.pushManager.getSubscription();
+        p.on = !!sub && p.permission === 'granted';
+        if (p.on && sync) sb.functions.invoke('daangn-sync', { body: { action: 'push_subscribe', subscription: sub.toJSON() } }).catch(() => {});
+      } catch (_) {}
+    }
+    S.push = p;
+    if (S.view === 'connect') render();
+  }
+  function keyBytes(b64) {
+    const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4));
+    return Uint8Array.from(s, ch => ch.charCodeAt(0));
+  }
+  async function fnCall(body) {
+    const { data, error } = await sb.functions.invoke('daangn-sync', { body });
+    if (error) {
+      let msg = errMsg(error);
+      try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch (_) {}
+      throw new Error(msg);
+    }
+    if (data && data.error) throw new Error(data.error);
+    return data;
+  }
+  // 체험단 사이트 신청 내역(복사한 글) → [{campaign_id, brand, name, applied}]
+  function parseCampaignText(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n').map(s => s.trim());
+    const KIND = /^(쇼핑몰 리뷰|SNS 콘텐츠|사진\/영상.*|블로그.*|인스타.*|유튜브.*|방문형|배송형|구매형|포인트형|기자단|온라인 구매|오프라인.*|기타)$/;
+    const SHOP = /^(기타 쇼핑몰|쿠팡|스마트스토어|네이버.*|지마켓|G마켓|옥션|11번가|지그재그|에이블리|무신사|카카오 선물하기|카카오.*|올리브영|인스타그램|블로그|유튜브|틱톡|오늘의집|위메프|티몬|컬리|29CM|W컨셉|자사몰|.*쇼핑몰)$/;
+    const STOP = /^(\d[\d,]*P|자부담.*|\d{2}(\.\d{1,2}){1,2}.*|—|-|변경됨|지급완료|지급일.*|완료|선정.*|미선정.*|취소.*|진행중.*|리뷰 ?등록.*|마감.*)$/;
+    const HEAD = /^(캠페인 ?번호|이미지|캠페인명|신청일시|선정일|제출 마감일|상태|할 일)$/;
+    const starts = [];
+    lines.forEach((s, i) => { if (/^\d{4,7}$/.test(s)) starts.push(i); });
+    const out = [], seen = new Set();
+    for (let k = 0; k < starts.length; k++) {
+      const body = lines.slice(starts[k] + 1, k + 1 < starts.length ? starts[k + 1] : lines.length).filter(s => s && !HEAD.test(s));
+      if (!body.length) continue;
+      let i = 0;
+      const brand = body[i++];
+      let sawKind = false;
+      while (i < body.length && KIND.test(body[i])) { i++; sawKind = true; }
+      if (!sawKind) continue;
+      if (i < body.length && SHOP.test(body[i])) i++;
+      const names = [];
+      while (i < body.length && !STOP.test(body[i])) { names.push(body[i]); i++; }
+      if (!names.length || seen.has(lines[starts[k]])) continue;
+      seen.add(lines[starts[k]]);
+      const date = body.slice(i).find(s => /^\d{2}(\.\d{1,2}){1,2}$/.test(s)) || '';
+      out.push({ campaign_id: lines[starts[k]], brand, name: [...new Set(names)].join(' / '), applied: date || null });
+    }
+    return out;
+  }
+  // 알림을 눌러 열었는지 (주소 ?alert=campaign) → 전체 탭에서 체험단 경고를 펼쳐 보여 줌
+  const openedFromAlert = /[?&]alert=campaign/.test(location.search);
+  if (openedFromAlert) history.replaceState(null, '', location.pathname);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', e => {
+      if (e.data && e.data.type === 'open' && /alert=campaign/.test(e.data.url || '') && S.me) {
+        S.filter.owner = 'all'; S.campOpen = true; S.view = 'list'; S.hist = [];
+        loadHits().then(render);
+      }
+    });
+  }
+
   sb.auth.onAuthStateChange((event, session) => {
     if (event === 'SIGNED_OUT') { S.session = null; S.me = null; render(); }
   });
